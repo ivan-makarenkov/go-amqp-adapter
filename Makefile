@@ -30,6 +30,10 @@ test-functional-down: ## Stop RabbitMQ from tests/docker-compose.yml
 lint: ## Run golangci-lint
 	golangci-lint run ./... --config .golangci.yml
 
+trivy: ## Trivy fs-скан уязвимостей зависимостей
+	@echo "Trivy fs..."
+	@trivy fs .
+
 .PHONY: examples
 examples: ## Build example programs
 	@set -e; \
