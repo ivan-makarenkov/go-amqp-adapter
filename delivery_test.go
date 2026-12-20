@@ -9,11 +9,14 @@ import (
 )
 
 type mockAcknowledger struct {
+	ackCalled  bool
 	nackCalled bool
 	requeue    bool
 }
 
 func (m *mockAcknowledger) Ack(tag uint64, multiple bool) error {
+	m.ackCalled = true
+
 	return nil
 }
 
@@ -96,5 +99,52 @@ func TestHandleDelivery_HandlerErrorWithoutPanic(t *testing.T) {
 
 	if !ack.requeue {
 		t.Error("Nack on error without retry must use requeue=true")
+	}
+}
+
+func TestHandleDelivery_PanicInRetryModeAcksAndCallsFailHandler(t *testing.T) {
+	ack := &mockAcknowledger{}
+	lgr := NewMockLogger()
+
+	var failedJobs int
+	queue := &queueStore{
+		lgr: lgr,
+		failJobHandler: func(job FailedJob) error {
+			failedJobs++
+			if job.Err == nil {
+				t.Error("fail handler error = nil, want panic error")
+			}
+
+			return nil
+		},
+	}
+
+	clnt := &client{
+		queueName: QueueName("test_queue"),
+		retry:     &RetryConfig{Delay: 1, MaxDuration: 1},
+		ConsumeHeadersExtractor: func(parent context.Context, _ map[string]any) context.Context {
+			return parent
+		},
+	}
+
+	delivery := amqp.Delivery{
+		Acknowledger: ack,
+		Body:         []byte("panic-body"),
+	}
+
+	queue.handleDelivery(context.Background(), clnt, func(context.Context, []byte) error {
+		panic("handler panic")
+	}, delivery)
+
+	if !ack.ackCalled {
+		t.Fatal("expected Ack after handler panic in retry mode")
+	}
+
+	if ack.nackCalled {
+		t.Error("retry-mode panic must not Nack into the delay DLX")
+	}
+
+	if failedJobs != 1 {
+		t.Errorf("fail handler calls = %d, want 1", failedJobs)
 	}
 }

@@ -1,7 +1,7 @@
 // Example graceful-shutdown: Shutdown stops intake, then waits for in-flight handlers.
 //
-// Connections are closed first so no new deliveries arrive. Then Shutdown waits
-// on inflight until handlers return or the context deadline hits.
+// Publishers are closed and consumers are canceled first so no new deliveries
+// arrive. Consumer channels stay open until in-flight handlers ack.
 //
 //	docker compose -f examples/docker-compose.yml up -d
 //	go run ./graceful-shutdown

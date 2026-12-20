@@ -152,7 +152,7 @@ _ = q.InitConsumer(ctx)                     // start read loops
 
 ## Shutdown
 
-`Shutdown` closes connections first (stops intake), then waits for in-flight handlers (`inflight`) within the context deadline.
+`Shutdown` closes publishers and cancels consumers first (stops intake), waits for in-flight handlers to ack on still-open consumer channels, then closes consumer connections.
 
 ## Options
 

@@ -17,9 +17,9 @@ func (queue *queueStore) handleDelivery(
 
 	handlerCtx := clnt.ConsumeHeadersExtractor(loopCtx, amqpTableToMap(delivery.Headers))
 
-	panicked, cErr := queue.invokeHandler(handlerCtx, clnt, callback, delivery.Body)
+	panicked, panicVal, cErr := queue.invokeHandler(handlerCtx, clnt, callback, delivery.Body)
 	if panicked {
-		nackAfterPanic(queue, clnt, delivery)
+		queue.handlePanic(clnt, delivery, panicVal)
 
 		return
 	}
@@ -35,8 +35,10 @@ func (queue *queueStore) handleDelivery(
 
 func (queue *queueStore) invokeHandler(
 	ctx context.Context, clnt *client, callback ConsumerHandler, body []byte,
-) (bool, error) {
+) (bool, any, error) {
 	var panicked bool
+
+	var panicVal any
 
 	var cErr error
 
@@ -44,6 +46,7 @@ func (queue *queueStore) invokeHandler(
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				panicked = true
+				panicVal = recovered
 
 				queue.lgr.Error(
 					"panic while processing message in queue "+string(clnt.queueName),
@@ -55,10 +58,20 @@ func (queue *queueStore) invokeHandler(
 		cErr = callback(ctx, body)
 	}()
 
-	return panicked, cErr
+	return panicked, panicVal, cErr
 }
 
-func nackAfterPanic(queue *queueStore, clnt *client, delivery amqp.Delivery) {
+func (queue *queueStore) handlePanic(clnt *client, delivery amqp.Delivery, panicVal any) {
+	panicErr := fmt.Errorf("panic while processing message in queue %s: %v", clnt.queueName, panicVal)
+
+	if clnt.withRetry() {
+		// Retry queues declare a DLX, so Nack(requeue=false) would dead-letter
+		// the message and redeliver it. Ack removes the poison message.
+		queue.finalizeFailedRetry(clnt, delivery, panicErr, false, false)
+
+		return
+	}
+
 	err := delivery.Nack(false, false)
 	if err != nil {
 		queue.lgr.Warn(
@@ -128,23 +141,9 @@ func (queue *queueStore) finalizeFailedRetry(
 		)
 	case isExpired:
 		queue.lgr.Info(
-			"retry deadline expired for queue "+string(clnt.queueName)+
-				", expired="+fmt.Sprint(delivery.Headers["expired"]),
+			"retry deadline expired for queue " + string(clnt.queueName) +
+				", expired=" + fmt.Sprint(delivery.Headers["expired"]),
 		)
-	}
-
-	if queue.failJobHandler != nil {
-		err := queue.failJobHandler(FailedJob{
-			Queue: clnt.queueName,
-			Body:  delivery.Body,
-			Err:   cErr,
-		})
-		if err != nil {
-			queue.lgr.Warn(
-				"error in fail handler for queue "+string(clnt.queueName),
-				err,
-			)
-		}
 	}
 
 	err := delivery.Ack(false)
@@ -154,6 +153,22 @@ func (queue *queueStore) finalizeFailedRetry(
 				string(clnt.queueName),
 			err,
 		)
+
+		return
+	}
+
+	if queue.failJobHandler != nil {
+		failErr := queue.failJobHandler(FailedJob{
+			Queue: clnt.queueName,
+			Body:  delivery.Body,
+			Err:   cErr,
+		})
+		if failErr != nil {
+			queue.lgr.Warn(
+				"error in fail handler for queue "+string(clnt.queueName),
+				failErr,
+			)
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ Key rules for agents:
 - Construct with `mq.New(Config, ...Option)`. `WithFailHandler` is **required** if any `QueueItem.Retry` is non-nil.
 - Call `AddConsumer` / `AddConsumerN` **before** `InitConsumer`. Prefetch QoS is 1 per channel. `AddConsumerN(N)` opens N separate AMQP connections.
 - In retry mode, return `mq.Retry(err)` for delayed reprocessing; return a plain error for final fail (calls fail handler, then acks).
-- Publisher connects lazily on first `Publish`. `Shutdown` closes connections first, then waits for in-flight handlers.
+- Publisher connects lazily on first `Publish`. `Shutdown` closes publishers and cancels consumers, waits for in-flight handlers, then closes consumer connections.
 - `*slog.Logger` satisfies `Logger`. Default logger is a no-op.
 
 ## Docs

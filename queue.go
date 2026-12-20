@@ -22,6 +22,8 @@ type queueStore struct {
 	mu                      sync.RWMutex
 	consumersStarted        atomic.Bool
 	inflight                sync.WaitGroup
+	stopConsume             chan struct{}
+	stopOnce                sync.Once
 }
 
 // New creates and initializes a Queue from config and options.
@@ -57,6 +59,7 @@ func newQueueStore(conf Config, opts ...Option) (*queueStore, error) {
 		consumeHeadersExtractor: cfgOpts.consumeHeadersExtractor,
 		publishers:              make(map[QueueName]*client),
 		consumers:               make(map[QueueName][]*client),
+		stopConsume:             make(chan struct{}),
 	}
 
 	for name, param := range conf.QueueParams {
@@ -183,14 +186,22 @@ func (queue *queueStore) InitConsumer(ctx context.Context) error {
 		return err
 	}
 
-	consumers, total := queue.snapshotConsumers()
+	queue.mu.Lock()
+	if queue.consumersStarted.Load() {
+		queue.mu.Unlock()
+
+		return ErrConsumersAlreadyStarted
+	}
+
+	consumers, total := queue.snapshotConsumersLocked()
 	if total == 0 {
+		queue.mu.Unlock()
+
 		return ErrNoConsumersRegistered
 	}
 
-	if !queue.consumersStarted.CompareAndSwap(false, true) {
-		return ErrConsumersAlreadyStarted
-	}
+	queue.consumersStarted.Store(true)
+	queue.mu.Unlock()
 
 	queue.startConsumerWorkers(ctx, consumers)
 
@@ -200,12 +211,23 @@ func (queue *queueStore) InitConsumer(ctx context.Context) error {
 func (queue *queueStore) Shutdown(ctx context.Context) error {
 	publishers, consumers := queue.snapshotClients()
 
-	// Stop accepting new messages first, then wait for in-flight handlers.
-	firstErr := queue.closeClients(ctx, publishers, consumers)
+	queue.stopOnce.Do(func() {
+		close(queue.stopConsume)
+	})
+
+	// Stop publishers and cancel consumers first so no new deliveries arrive.
+	// Consumer channels stay open until in-flight handlers ack.
+	firstErr := queue.closePublishers(ctx, publishers)
+	queue.cancelConsumers(consumers)
 
 	waitErr := queue.waitInflight(ctx)
 	if waitErr != nil && firstErr == nil {
 		firstErr = waitErr
+	}
+
+	closeErr := queue.closeConsumers(ctx, consumers)
+	if closeErr != nil && firstErr == nil {
+		firstErr = closeErr
 	}
 
 	if ctx.Err() != nil {
@@ -266,10 +288,7 @@ func (queue *queueStore) guardConsumerStart(ctx context.Context) error {
 	return nil
 }
 
-func (queue *queueStore) snapshotConsumers() (map[QueueName][]*client, int) {
-	queue.mu.RLock()
-	defer queue.mu.RUnlock()
-
+func (queue *queueStore) snapshotConsumersLocked() (map[QueueName][]*client, int) {
 	total := 0
 	consumers := make(map[QueueName][]*client, len(queue.consumers))
 
@@ -279,6 +298,15 @@ func (queue *queueStore) snapshotConsumers() (map[QueueName][]*client, int) {
 	}
 
 	return consumers, total
+}
+
+func (queue *queueStore) isStopping() bool {
+	select {
+	case <-queue.stopConsume:
+		return true
+	default:
+		return false
+	}
 }
 
 func (queue *queueStore) startConsumerWorkers(ctx context.Context, consumers map[QueueName][]*client) {
@@ -304,16 +332,32 @@ func (queue *queueStore) snapshotClients() (map[QueueName]*client, map[QueueName
 	return publishers, consumers
 }
 
-func (queue *queueStore) closeClients(
+func (queue *queueStore) closePublishers(
 	ctx context.Context,
 	publishers map[QueueName]*client,
-	consumers map[QueueName][]*client,
 ) error {
 	var firstErr error
 
 	for name, publisher := range publishers {
 		firstErr = queue.closeOneClient(ctx, name, 0, "publisher", publisher, firstErr)
 	}
+
+	return firstErr
+}
+
+func (queue *queueStore) cancelConsumers(consumers map[QueueName][]*client) {
+	for _, clients := range consumers {
+		for _, consumer := range clients {
+			consumer.cancelConsume()
+		}
+	}
+}
+
+func (queue *queueStore) closeConsumers(
+	ctx context.Context,
+	consumers map[QueueName][]*client,
+) error {
+	var firstErr error
 
 	for name, clients := range consumers {
 		for i, consumer := range clients {

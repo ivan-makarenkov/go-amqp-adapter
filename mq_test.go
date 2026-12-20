@@ -76,9 +76,10 @@ func TestShutdown_ClosesClientsBeforeWaitingInflight(t *testing.T) {
 	}
 
 	store := &queueStore{
-		lgr:        lgr,
-		publishers: map[QueueName]*client{QueueName("test_queue"): pub},
-		consumers:  map[QueueName][]*client{},
+		lgr:         lgr,
+		publishers:  map[QueueName]*client{QueueName("test_queue"): pub},
+		consumers:   map[QueueName][]*client{},
+		stopConsume: make(chan struct{}),
 	}
 	store.inflight.Add(1)
 
@@ -106,7 +107,7 @@ func TestShutdown_ClosesClientsBeforeWaitingInflight(t *testing.T) {
 		}
 	}
 
-	t.Fatal("client was not closed before inflight wait finished")
+	t.Fatal("publisher was not closed before inflight wait finished")
 }
 
 func TestShutdown_ClosesAllConsumerWorkers(t *testing.T) {

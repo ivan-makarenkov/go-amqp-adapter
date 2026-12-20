@@ -26,6 +26,10 @@ consumerLoop:
 			return
 		}
 
+		if queue.isStopping() {
+			return
+		}
+
 		backoffDelay = queue.waitUntilClientReady(clnt, done, backoffDelay)
 		if backoffDelay == 0 {
 			return
@@ -67,6 +71,8 @@ func (queue *queueStore) waitUntilClientReady(
 			return 0
 		case <-clnt.done:
 			return 0
+		case <-queue.stopConsume:
+			return 0
 		case <-time.After(backoffDelay):
 			backoffDelay = nextConsumerBackoff(backoffDelay)
 		}
@@ -82,6 +88,8 @@ func (queue *queueStore) sleepConsumerBackoff(
 	case <-done:
 		return 0
 	case <-clientDone:
+		return 0
+	case <-queue.stopConsume:
 		return 0
 	case <-time.After(backoffDelay):
 		return nextConsumerBackoff(backoffDelay)
@@ -105,8 +113,8 @@ func (queue *queueStore) processDeliveries(
 	done <-chan struct{},
 ) bool {
 	chClosedCh := make(chan *amqp.Error, 1)
-	if clnt.ch != nil {
-		clnt.ch.NotifyClose(chClosedCh)
+	if channel := clnt.currentChannel(); channel != nil {
+		channel.NotifyClose(chClosedCh)
 	}
 
 	for {
@@ -119,10 +127,18 @@ func (queue *queueStore) processDeliveries(
 		case amqErr := <-chClosedCh:
 			queue.logChannelClosed(clnt.queueName, amqErr)
 
+			if queue.isStopping() {
+				return false
+			}
+
 			return true
 
 		case delivery, ok := <-deliveries:
 			if !ok {
+				if queue.isStopping() {
+					return false
+				}
+
 				queue.lgr.Warn("delivery channel for queue " + string(clnt.queueName) + " closed, resubscribing")
 
 				return true
