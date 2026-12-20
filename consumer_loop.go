@@ -120,6 +120,11 @@ func (queue *queueStore) processDeliveries(
 	for {
 		select {
 		case <-done:
+			// amqp091-go blocks Channel/Connection methods if deliveries are
+			// left unread. Cancel from another goroutine, drain, then close.
+			go clnt.cancelConsume()
+
+			queue.drainDeliveries(loopCtx, clnt, callback, deliveries)
 			_ = clnt.close()
 
 			return false
@@ -146,6 +151,17 @@ func (queue *queueStore) processDeliveries(
 
 			queue.handleDelivery(loopCtx, clnt, callback, delivery)
 		}
+	}
+}
+
+func (queue *queueStore) drainDeliveries(
+	loopCtx context.Context,
+	clnt *client,
+	callback ConsumerHandler,
+	deliveries <-chan amqp.Delivery,
+) {
+	for delivery := range deliveries {
+		queue.handleDelivery(loopCtx, clnt, callback, delivery)
 	}
 }
 

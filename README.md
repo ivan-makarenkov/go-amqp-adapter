@@ -190,5 +190,5 @@ q, err := mq.New(conf,
 ```bash
 go test ./...                  # unit
 go test -short ./...           # skip integration
-# functional (needs RabbitMQ), see tests/ and Makefile
+# functional (RabbitMQ via tests/docker-compose.yml on :5673), see tests/ and Makefile
 ```

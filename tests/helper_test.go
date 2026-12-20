@@ -15,7 +15,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-const defaultRabbitURL = "amqp://guest:guest@127.0.0.1:5672/"
+const defaultRabbitURL = "amqp://guest:guest@127.0.0.1:5673/"
 
 var composeDir = func() string {
 	_, file, _, ok := runtime.Caller(0)

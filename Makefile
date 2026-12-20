@@ -21,7 +21,7 @@ test: ## Run unit tests (short mode)
 	go test -v -short ./...
 
 .PHONY: test-functional
-test-functional: ## Start RabbitMQ (docker compose) and run functional tests
+test-functional: ## Start RabbitMQ on :5673 (docker compose) and run functional tests
 	@set -e; \
 	COMPOSE_STARTED=0; \
 	if ! docker compose -f tests/docker-compose.yml ps --status running 2>/dev/null | grep -q rabbitmq; then \
