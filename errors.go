@@ -76,3 +76,6 @@ var ErrQueueConsumerOnly = errors.New("queue is configured for consume only (Con
 
 // ErrContextCanceledOnConsumerStart is returned when the context is canceled during InitConsumer.
 var ErrContextCanceledOnConsumerStart = errors.New("context canceled while starting consumers")
+
+// ErrConsumerPanic is returned when a consumer handler panics.
+var ErrConsumerPanic = errors.New("panic while processing message")

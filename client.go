@@ -46,6 +46,18 @@ type client struct {
 	ConsumeHeadersExtractor ConsumeHeadersExtractor
 }
 
+// WaitReady waits until the client is ready or the context is canceled.
+func (clnt *client) WaitReady(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("context canceled while waiting for client %s readiness: %w", clnt.queueName, ctx.Err())
+	case <-clnt.done:
+		return fmt.Errorf("%w %s", ErrClientClosedBeforeReady, clnt.queueName)
+	case <-clnt.ready:
+		return nil
+	}
+}
+
 func (clnt *client) isClosed() bool {
 	select {
 	case <-clnt.done:
@@ -67,18 +79,6 @@ func (clnt *client) currentConfirmState() (<-chan amqp.Confirmation, uint64) {
 	defer clnt.connMu.Unlock()
 
 	return clnt.notifyConfirm, clnt.nextConfirmTag
-}
-
-// WaitReady waits until the client is ready or the context is canceled.
-func (clnt *client) WaitReady(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("context canceled while waiting for client %s readiness: %w", clnt.queueName, ctx.Err())
-	case <-clnt.done:
-		return fmt.Errorf("%w %s", ErrClientClosedBeforeReady, clnt.queueName)
-	case <-clnt.ready:
-		return nil
-	}
 }
 
 func (clnt *client) handleReconnect(addr string) {
@@ -124,6 +124,7 @@ func (clnt *client) connect(addr string) (*amqp.Connection, error) {
 	clnt.connMu.Lock()
 	if clnt.isClosed() {
 		clnt.connMu.Unlock()
+
 		_ = conn.Close()
 
 		return nil, fmt.Errorf("%w %s", ErrClientClosedBeforeReady, clnt.queueName)
@@ -152,8 +153,11 @@ func (clnt *client) handleReInit(conn *amqp.Connection) bool {
 			select {
 			case <-clnt.done:
 				return true
-			case <-clnt.notifyConnClose:
-				clnt.lgr.Info("connection for " + string(clnt.queueName) + " closed, reconnecting...")
+			case connCloseErr := <-clnt.notifyConnClose:
+				clnt.logNotifyClose(
+					"connection for "+string(clnt.queueName)+" closed, reconnecting...",
+					connCloseErr,
+				)
 
 				return false
 			case <-time.After(clnt.ReInitDelay):
@@ -165,12 +169,18 @@ func (clnt *client) handleReInit(conn *amqp.Connection) bool {
 		select {
 		case <-clnt.done:
 			return true
-		case <-clnt.notifyConnClose:
-			clnt.lgr.Info("established connection for " + string(clnt.queueName) + " closed, reconnecting...")
+		case connCloseErr := <-clnt.notifyConnClose:
+			clnt.logNotifyClose(
+				"established connection for "+string(clnt.queueName)+" closed, reconnecting...",
+				connCloseErr,
+			)
 
 			return false
-		case <-clnt.notifyChanClose:
-			clnt.lgr.Info("channel for " + string(clnt.queueName) + " closed, re-initializing...")
+		case chanCloseErr := <-clnt.notifyChanClose:
+			clnt.logNotifyClose(
+				"channel for "+string(clnt.queueName)+" closed, re-initializing...",
+				chanCloseErr,
+			)
 		}
 	}
 }
@@ -178,21 +188,45 @@ func (clnt *client) handleReInit(conn *amqp.Connection) bool {
 func (clnt *client) init(conn *amqp.Connection) error {
 	clnt.lgr.Info("starting queue init for " + string(clnt.queueName))
 
+	channel, err := openConfirmChannel(conn)
+	if err != nil {
+		return err
+	}
+
+	err = clnt.attachChannel(channel)
+	if err != nil {
+		return err
+	}
+
+	err = clnt.declareQueue(channel)
+	if err != nil {
+		return err
+	}
+
+	return clnt.markReady(channel)
+}
+
+func openConfirmChannel(conn *amqp.Connection) (*amqp.Channel, error) {
 	channel, err := conn.Channel()
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrOpenChannel, err)
+		return nil, fmt.Errorf("%w: %w", ErrOpenChannel, err)
 	}
 
 	err = channel.Confirm(false)
 	if err != nil {
 		_ = channel.Close()
 
-		return fmt.Errorf("%w: %w", ErrEnableConfirms, err)
+		return nil, fmt.Errorf("%w: %w", ErrEnableConfirms, err)
 	}
 
+	return channel, nil
+}
+
+func (clnt *client) attachChannel(channel *amqp.Channel) error {
 	clnt.connMu.Lock()
 	if clnt.isClosed() {
 		clnt.connMu.Unlock()
+
 		_ = channel.Close()
 
 		return fmt.Errorf("%w %s", ErrClientClosedBeforeReady, clnt.queueName)
@@ -212,6 +246,12 @@ func (clnt *client) init(conn *amqp.Connection) error {
 
 	go clnt.logReturnedMessages(notifyReturn)
 
+	return nil
+}
+
+func (clnt *client) declareQueue(channel *amqp.Channel) error {
+	var err error
+
 	queueName := string(clnt.queueName)
 	if clnt.withRetry() {
 		_, err = initQueueWithRetry(queueName, channel, clnt.retry.Delay)
@@ -221,20 +261,27 @@ func (clnt *client) init(conn *amqp.Connection) error {
 
 	if err != nil {
 		clnt.lgr.Warn("queue init error", err)
+
 		_ = channel.Close()
 
 		clnt.connMu.Lock()
 		if clnt.ch == channel {
 			clnt.ch = nil
 		}
+
 		clnt.connMu.Unlock()
 
 		return err
 	}
 
+	return nil
+}
+
+func (clnt *client) markReady(channel *amqp.Channel) error {
 	clnt.connMu.Lock()
 	if clnt.isClosed() {
 		clnt.connMu.Unlock()
+
 		_ = channel.Close()
 
 		return fmt.Errorf("%w %s", ErrClientClosedBeforeReady, clnt.queueName)
@@ -252,6 +299,16 @@ func (clnt *client) init(conn *amqp.Connection) error {
 	clnt.lgr.Info("queue client init completed for " + string(clnt.queueName))
 
 	return nil
+}
+
+func (clnt *client) logNotifyClose(msg string, closeErr *amqp.Error) {
+	if closeErr != nil {
+		clnt.lgr.Info(msg, closeErr)
+
+		return
+	}
+
+	clnt.lgr.Info(msg)
 }
 
 func (clnt *client) logReturnedMessages(notifyReturn <-chan amqp.Return) {
@@ -279,6 +336,7 @@ func (clnt *client) push(ctx context.Context, msg PublishMessage) error {
 		clnt.pushMu.Lock()
 
 		notify, expectedTag := clnt.currentConfirmState()
+
 		err = clnt.unsafePush(ctx, msg, contextHeaders)
 		if err == nil {
 			err = clnt.waitPublishConfirm(ctx, notify, expectedTag)
@@ -424,6 +482,7 @@ func (clnt *client) consume() (<-chan amqp.Delivery, error) {
 	}
 
 	clnt.connMu.Lock()
+
 	channel := clnt.ch
 	if channel == nil {
 		clnt.connMu.Unlock()

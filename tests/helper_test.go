@@ -99,14 +99,14 @@ type tLogger struct {
 	t *testing.T
 }
 
-func (l tLogger) Info(msg string, args ...any)                                 { l.t.Logf("INFO: "+msg, args...) }
-func (l tLogger) Warn(msg string, args ...any)                                 { l.t.Logf("WARN: "+msg, args...) }
-func (l tLogger) Debug(msg string, args ...any)                                { l.t.Logf("DEBUG: "+msg, args...) }
-func (l tLogger) Error(msg string, args ...any)                                { l.t.Logf("ERROR: "+msg, args...) }
-func (l tLogger) InfoContext(_ context.Context, msg string, args ...any)       { l.Info(msg, args...) }
-func (l tLogger) WarnContext(_ context.Context, msg string, args ...any)       { l.Warn(msg, args...) }
-func (l tLogger) DebugContext(_ context.Context, msg string, args ...any)      { l.Debug(msg, args...) }
-func (l tLogger) ErrorContext(_ context.Context, msg string, args ...any)      { l.Error(msg, args...) }
+func (l tLogger) Info(msg string, args ...any)                            { l.t.Logf("INFO: "+msg, args...) }
+func (l tLogger) Warn(msg string, args ...any)                            { l.t.Logf("WARN: "+msg, args...) }
+func (l tLogger) Debug(msg string, args ...any)                           { l.t.Logf("DEBUG: "+msg, args...) }
+func (l tLogger) Error(msg string, args ...any)                           { l.t.Logf("ERROR: "+msg, args...) }
+func (l tLogger) InfoContext(_ context.Context, msg string, args ...any)  { l.Info(msg, args...) }
+func (l tLogger) WarnContext(_ context.Context, msg string, args ...any)  { l.Warn(msg, args...) }
+func (l tLogger) DebugContext(_ context.Context, msg string, args ...any) { l.Debug(msg, args...) }
+func (l tLogger) ErrorContext(_ context.Context, msg string, args ...any) { l.Error(msg, args...) }
 
 type testQueueOptions struct {
 	failHandler mq.FailJobHandler

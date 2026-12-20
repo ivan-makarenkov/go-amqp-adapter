@@ -7,6 +7,15 @@ help: ## Available commands
 
 ##@ Targets
 
+.PHONY: all
+all: ## Run test, test-functional, format, govulncheck, lint, and trivy
+	$(MAKE) test
+	$(MAKE) test-functional
+	$(MAKE) format
+	$(MAKE) govulncheck
+	$(MAKE) lint
+	$(MAKE) trivy
+
 .PHONY: test
 test: ## Run unit tests (short mode)
 	go test -v -short ./...
@@ -26,10 +35,20 @@ test-functional: ## Start RabbitMQ (docker compose) and run functional tests
 test-functional-down: ## Stop RabbitMQ from tests/docker-compose.yml
 	docker compose -f tests/docker-compose.yml down -v
 
+.PHONY: format
+format: ## Format with goimports
+	goimports -l -w .
+
+.PHONY: govulncheck
+govulncheck: ## govulncheck скан уязвимостей зависимостей
+	@echo "govulncheck"
+	@govulncheck ./...
+
 .PHONY: lint
 lint: ## Run golangci-lint
 	golangci-lint run ./... --config .golangci.yml
 
+.PHONY: trivy
 trivy: ## Trivy fs-скан уязвимостей зависимостей
 	@echo "Trivy fs..."
 	@trivy fs .
@@ -41,6 +60,3 @@ examples: ## Build example programs
 		go -C examples build -o /dev/null ./$$p; \
 	done
 
-.PHONY: format
-format: ## Format with goimports
-	goimports -l -w .

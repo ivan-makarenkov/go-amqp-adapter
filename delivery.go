@@ -62,7 +62,7 @@ func (queue *queueStore) invokeHandler(
 }
 
 func (queue *queueStore) handlePanic(clnt *client, delivery amqp.Delivery, panicVal any) {
-	panicErr := fmt.Errorf("panic while processing message in queue %s: %v", clnt.queueName, panicVal)
+	panicErr := fmt.Errorf("%w in queue %s: %v", ErrConsumerPanic, clnt.queueName, panicVal)
 
 	if clnt.withRetry() {
 		// Retry queues declare a DLX, so Nack(requeue=false) would dead-letter
